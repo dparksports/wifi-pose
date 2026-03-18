@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
+# Logs
+seen_macs.log
+
+# OS
+.DS_Store
+Thumbs.db
