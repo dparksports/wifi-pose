@@ -90,8 +90,8 @@ class StreamTracker:
 
         # Suspicious pairs: (src, dst) -> {first_seen, last_seen, count}
         self.suspicious_pairs: Dict[Tuple[str, str], dict] = {}
-        self._suspicious_min_seconds = 10  # must be seen for >= N seconds
-        self._suspicious_min_pps = 1       # at >= N pkt/s
+        self._suspicious_min_seconds = 3   # must be seen for >= N seconds
+        self._suspicious_min_pps = 0.1     # at >= N pkt/s (catches 1 frame per 10s)
 
         # CSV logging
         self._csv_enabled = csv_enabled
@@ -259,43 +259,57 @@ class StreamTracker:
         # Record into per-type window for the chart
         self._type_window[label].append(now)
 
-        # If --track is set, only count frames involving tracked MACs
-        if self.track_macs:
-            if src not in self.track_macs and dst not in self.track_macs:
-                return
+        # ---- CSV logging (runs for ALL devices, before --track filter) ----
+        if self._csv_writer:
+            # Compute a quick per-link rate for logging
+            csv_key = (src, dst, label)
+            self._timestamps[csv_key].append(now)
+            self._prune(csv_key, now)
+            csv_pps = len(self._timestamps[csv_key]) / self.window
+            self._csv_writer.writerow([
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+                src, dst, label, rssi, rt_channel, round(csv_pps, 1),
+            ])
+            self._csv_file.flush()
 
-        # Skip excluded networks
-        if src in self.excluded_macs or dst in self.excluded_macs:
-            return
-
-        key = (src, dst, label)
-        self._timestamps[key].append(now)
-        self._prune(key, now)
-
-        pps = len(self._timestamps[key]) / self.window
-
-        # Track suspicious pairs (any sustained Null/QoS Null traffic)
-        if label in ("Null Data", "QoS Null") and pps >= self._suspicious_min_pps:
+        # ---- Suspicious pairs (runs for ALL devices, before --track) ----
+        if label in ("Null Data", "QoS Null", "QoS Data"):
             pair = (src, dst)
             with self.lock:
                 if pair not in self.suspicious_pairs:
                     self.suspicious_pairs[pair] = {
                         "first": now, "last": now, "count": 1,
-                        "type": label, "peak_pps": pps,
+                        "type": label, "peak_pps": 0.0,
                     }
                 else:
                     sp = self.suspicious_pairs[pair]
                     sp["last"] = now
                     sp["count"] += 1
-                    sp["peak_pps"] = max(sp["peak_pps"], pps)
 
-        # CSV logging for sensing-type frames
-        if self._csv_writer and label in ("Null Data", "QoS Null", "QoS Data"):
-            self._csv_writer.writerow([
-                datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
-                src, dst, label, rssi, rt_channel, round(pps, 1),
-            ])
-            self._csv_file.flush()
+        # Skip excluded networks
+        if src in self.excluded_macs or dst in self.excluded_macs:
+            return
+
+        # If --track is set, only count frames involving tracked MACs
+        if self.track_macs:
+            if src not in self.track_macs and dst not in self.track_macs:
+                return
+
+        key = (src, dst, label)
+        if key not in self._timestamps:
+            self._timestamps[key] = []
+        if not self._csv_writer:  # timestamps already updated above when csv is on
+            self._timestamps[key].append(now)
+            self._prune(key, now)
+
+        pps = len(self._timestamps[key]) / self.window
+
+        # Update peak pps for suspicious pairs
+        pair = (src, dst)
+        with self.lock:
+            if pair in self.suspicious_pairs:
+                self.suspicious_pairs[pair]["peak_pps"] = max(
+                    self.suspicious_pairs[pair]["peak_pps"], pps)
 
         if pps >= self.threshold:
             self._alert(key, pps, now)
