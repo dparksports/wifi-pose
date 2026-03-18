@@ -221,6 +221,11 @@ class StreamTracker:
         # Record SSID / RSSI from management frames
         self._record_network(pkt, dot11, now)
 
+        # Snapshot current rates once per second for the dashboard
+        # (runs on ALL frames so dashboard populates even without sensing traffic)
+        if now - self._rate_snapshot_ts >= 1.0:
+            self._take_rate_snapshot(now)
+
         # Only analyse Data-type frames for sensing detection
         if dot11.type != TYPE_DATA:
             return
@@ -242,10 +247,6 @@ class StreamTracker:
         self._prune(key, now)
 
         pps = len(self._timestamps[key]) / self.window
-
-        # Snapshot current rates once per second for the dashboard
-        if now - self._rate_snapshot_ts >= 1.0:
-            self._take_rate_snapshot(now)
 
         if pps >= self.threshold:
             self._alert(key, pps, now)
