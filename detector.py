@@ -18,6 +18,7 @@ Requires:
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import sys
@@ -50,6 +51,7 @@ BOLD = "\033[1m"
 RESET = "\033[0m"
 
 MAC_LOG_FILE = "seen_macs.log"
+CSV_LOG_FILE = "sensing_log.csv"
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +66,7 @@ class StreamTracker:
         window: float = 1.0,
         threshold: int = 500,
         track_macs: List[str] | None = None,
+        csv_enabled: bool = False,
     ) -> None:
         self.window = window
         self.threshold = threshold
@@ -84,6 +87,24 @@ class StreamTracker:
         self.alerts: list = []                           # recent alert dicts
         self.excluded_macs: Set[str] = set()               # BSSIDs to ignore
         self._rate_snapshot_ts: float = 0.0
+
+        # Suspicious pairs: (src, dst) -> {first_seen, last_seen, count}
+        self.suspicious_pairs: Dict[Tuple[str, str], dict] = {}
+        self._suspicious_min_seconds = 10  # must be seen for >= N seconds
+        self._suspicious_min_pps = 1       # at >= N pkt/s
+
+        # CSV logging
+        self._csv_enabled = csv_enabled
+        self._csv_file = None
+        self._csv_writer = None
+        if csv_enabled:
+            self._csv_file = open(CSV_LOG_FILE, "a", newline="")
+            self._csv_writer = csv.writer(self._csv_file)
+            if os.path.getsize(CSV_LOG_FILE) == 0:
+                self._csv_writer.writerow([
+                    "timestamp", "src", "dst", "frame_type",
+                    "rssi", "channel", "pkt_per_sec",
+                ])
 
         # Rolling per-second counters for frame types
         self._type_window: Dict[str, list] = {
@@ -253,6 +274,29 @@ class StreamTracker:
 
         pps = len(self._timestamps[key]) / self.window
 
+        # Track suspicious pairs (any sustained Null/QoS Null traffic)
+        if label in ("Null Data", "QoS Null") and pps >= self._suspicious_min_pps:
+            pair = (src, dst)
+            with self.lock:
+                if pair not in self.suspicious_pairs:
+                    self.suspicious_pairs[pair] = {
+                        "first": now, "last": now, "count": 1,
+                        "type": label, "peak_pps": pps,
+                    }
+                else:
+                    sp = self.suspicious_pairs[pair]
+                    sp["last"] = now
+                    sp["count"] += 1
+                    sp["peak_pps"] = max(sp["peak_pps"], pps)
+
+        # CSV logging for sensing-type frames
+        if self._csv_writer and label in ("Null Data", "QoS Null", "QoS Data"):
+            self._csv_writer.writerow([
+                datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+                src, dst, label, rssi, rt_channel, round(pps, 1),
+            ])
+            self._csv_file.flush()
+
         if pps >= self.threshold:
             self._alert(key, pps, now)
 
@@ -395,6 +439,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <header>
   <h1>⚡ Wi-Fi Pose-Sensing Detector</h1>
   <p>Live packet-rate monitoring &amp; alert feed</p>
+  <div id="trackBanner" style="display:none; margin-top:10px; padding:8px 12px; background:#1a3a2a; border:1px solid #3fb950; border-radius:6px; font-size:13px; color:#3fb950;"></div>
 </header>
 
 <div class="grid">
@@ -412,20 +457,26 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
   <!-- Networks -->
   <div class="card">
-    <h2>📶 Wi-Fi Networks  <span id="netCount" style="color:#8b949e"></span></h2>
-    <div class="scroll-box" id="netList"><em style="color:#8b949e">Scanning …</em></div>
+    <h2>📡 Wi-Fi Networks <span id="netCount" style="color:#8b949e; font-weight:normal"></span></h2>
+    <div class="scroll-box" id="netList">Scanning …</div>
   </div>
 
   <!-- Alerts -->
   <div class="card">
     <h2>🚨 Alerts</h2>
-    <div class="scroll-box" id="alerts"><em style="color:#8b949e">No alerts yet …</em></div>
+    <div class="scroll-box" id="alerts">No alerts yet …</div>
   </div>
 
-  <!-- MACs -->
+  <!-- Suspicious Pairs -->
   <div class="card full">
-    <h2>📡 All MACs Seen  <span id="macCount" style="color:#8b949e"></span></h2>
-    <div class="scroll-box" id="macList"><em style="color:#8b949e">Collecting …</em></div>
+    <h2>🔎 Suspicious Pairs <span id="suspCount" style="color:#8b949e; font-weight:normal"></span></h2>
+    <div class="scroll-box" id="suspList">None detected yet …</div>
+  </div>
+
+  <!-- MAC List -->
+  <div class="card full">
+    <h2>🔍 All MACs Seen <span id="macCount" style="color:#8b949e; font-weight:normal"></span></h2>
+    <div class="scroll-box" id="macList">Listening …</div>
   </div>
 </div>
 
@@ -499,6 +550,16 @@ const typeChart = new Chart(typeCtx, {
 function poll() {
   fetch('/api/data').then(r => r.json()).then(data => {
 
+    /* ── tracked MAC banner ── */
+    const tracked = data.tracked || [];
+    const banner = document.getElementById('trackBanner');
+    if (tracked.length) {
+      banner.style.display = 'block';
+      banner.innerHTML = '🎯 Tracking: ' + tracked.map(m => '<b>' + m + '</b>').join(', ');
+    } else {
+      banner.style.display = 'none';
+    }
+
     /* ── rate chart ── */
     const rh = data.rate_history || [];
     const labels1 = rh.map(h => fmtTime(h.t));
@@ -562,6 +623,24 @@ function poll() {
       ).join('');
     }
 
+    /* ── suspicious pairs ── */
+    const susp = data.suspicious_pairs || [];
+    const suspDiv = document.getElementById('suspList');
+    document.getElementById('suspCount').textContent = `(${susp.length})`;
+    if (susp.length) {
+      suspDiv.innerHTML = susp.map(s => {
+        const dur = Math.round(s.duration);
+        return `<div class="alert-line" style="color:#ffa657">
+          <span class="ts">[${dur}s]</span>
+          <span class="mac-addr">${s.src}</span> → <span class="mac-addr">${s.dst}</span>
+          | ${s.type} | peak <span class="rate">${s.peak_pps} pkt/s</span>
+          | ${s.count} frames
+        </div>`;
+      }).join('');
+    } else {
+      suspDiv.innerHTML = 'None detected yet …';
+    }
+
     /* ── mac list ── */
     const macDiv = document.getElementById('macList');
     const macs = data.macs || {};
@@ -577,8 +656,11 @@ function poll() {
         const sigBar = info.rssi != null
           ? `<span class="rssi-bar"><span class="rssi-fill" style="width:${pct}%;background:${col}"></span></span>`
           : '';
-        return `<div class="mac-row">
-          <span class="mac-addr">${mac}</span>
+        const isTracked = tracked.includes(mac);
+        const rowStyle = isTracked ? 'background:#1a3a2a;border-left:3px solid #3fb950;padding-left:8px' : '';
+        const macStyle = isTracked ? 'color:#3fb950;font-weight:bold' : 'color:#d2a8ff';
+        return `<div class="mac-row" style="${rowStyle}">
+          <span style="${macStyle}">${mac}${isTracked ? ' 🎯' : ''}</span>
           <span style="color:#ffa657;min-width:100px">${ssid}</span>
           <span class="net-ch" style="min-width:50px">${ch}</span>
           <span class="net-rssi" style="min-width:90px">${sig} ${sigBar}</span>
@@ -621,7 +703,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path == "/index.html":
             self._send(200, "text/html", DASHBOARD_HTML.encode())
         elif self.path == "/api/data":
+            now = time.time()
             with self.tracker.lock:
+                # Build suspicious pairs list (sustained > N seconds)
+                sp_list = []
+                for (s, d), info in self.tracker.suspicious_pairs.items():
+                    dur = info["last"] - info["first"]
+                    if dur >= self.tracker._suspicious_min_seconds:
+                        sp_list.append({
+                            "src": s, "dst": d, "type": info["type"],
+                            "duration": round(dur, 1),
+                            "count": info["count"],
+                            "peak_pps": round(info["peak_pps"], 1),
+                        })
+                sp_list.sort(key=lambda x: -x["duration"])
+
                 payload = {
                     "rate_history": list(self.tracker.rate_history),
                     "type_counts": list(self.tracker.type_count_history),
@@ -629,6 +725,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "macs": {k: v for k, v in self.tracker.seen_macs.items()},
                     "networks": {k: v for k, v in self.tracker.networks.items()},
                     "excluded": list(self.tracker.excluded_macs),
+                    "tracked": list(self.tracker.track_macs),
+                    "suspicious_pairs": sp_list,
                 }
             self._send(200, "application/json", json.dumps(payload).encode())
         else:
@@ -726,12 +824,17 @@ def main() -> None:
         "--dashboard-port", type=int, default=8888,
         help="Port for the web dashboard (default: 8888)",
     )
+    parser.add_argument(
+        "--csv", action="store_true",
+        help="Log all sensing frames to sensing_log.csv",
+    )
     args = parser.parse_args()
 
     tracker = StreamTracker(
         window=args.window,
         threshold=args.threshold,
         track_macs=args.track if args.track else None,
+        csv_enabled=args.csv,
     )
 
     print(f"\n{BOLD}Wi-Fi Pose-Sensing Detector{RESET}")
@@ -743,6 +846,8 @@ def main() -> None:
         for m in args.track:
             print(f"  Tracking  : {m}")
     print(f"  MAC log   : {os.path.abspath(MAC_LOG_FILE)}")
+    if args.csv:
+        print(f"  CSV log   : {GREEN}{os.path.abspath(CSV_LOG_FILE)}{RESET}")
     if args.dashboard:
         start_dashboard(tracker, args.dashboard_port)
         print(f"  Dashboard : {GREEN}http://localhost:{args.dashboard_port}{RESET}")
