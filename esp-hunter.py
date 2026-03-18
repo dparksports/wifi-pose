@@ -27,7 +27,7 @@ BOLD = "\033[1m"
 RESET = "\033[0m"
 
 class ESPHunter:
-    def __init__(self, interface: str, target_mac: str, enable_jamming: bool, rssi_trap: int, exclude_macs: list):
+    def __init__(self, interface: str, target_mac: str, enable_jamming: bool, rssi_trap: int, exclude_macs: list, save_csv: bool = True):
         self.interface = interface
         self.target_mac = target_mac.lower()
         self.enable_jamming = enable_jamming
@@ -42,17 +42,59 @@ class ESPHunter:
         self.timestamps = deque(maxlen=50)       
         self.rate_window = deque(maxlen=100)     
         self.baseline_rate = 0.0
+        self.total_target_pkts = 0
+        self.total_alerts = 0
 
         # Prevent spamming proximity alerts for the same MAC
         self.recently_alerted_prox = {}
+
+        # CSV session logging
+        self._csv_file = None
+        self._csv_writer = None
+        self._csv_path = None
+        if save_csv:
+            self._csv_path = f"esp_session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+            self._csv_file = open(self._csv_path, "w", newline="")
+            self._csv_writer = csv.writer(self._csv_file)
+            self._csv_writer.writerow([
+                "Timestamp", "Source", "Destination", "Network_Name",
+                "RSSI_dBm", "Baseline_Rate", "Current_Rate", "Alert_Type",
+            ])
         
         print(f"\n{BOLD}{CYAN}📡 ESP32 Fox Hunt Initialized 📡{RESET}")
         print(f"Behavior Target : {self.target_mac}")
         print(f"Proximity Trap  : Alerting on ANY device stronger than {self.rssi_trap} dBm")
         if self.excluded_macs:
             print(f"Whitelisted     : {', '.join(self.excluded_macs)} (Ignored by Proximity Trap)")
+        if self._csv_path:
+            print(f"Session Log     : {GREEN}{self._csv_path}{RESET}")
         print(f"Interface       : {self.interface}")
         print("Listening for rogue transmissions...\n")
+
+    def _log_csv(self, src: str, dst: str, rssi, baseline: float, current: float, alert: str = ""):
+        """Append one row to the session CSV."""
+        if not self._csv_writer:
+            return
+        ssid = self.known_networks.get(dst, self.known_networks.get(src, ""))
+        self._csv_writer.writerow([
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+            src, dst, ssid, rssi, round(baseline, 4), round(current, 4), alert,
+        ])
+        self._csv_file.flush()
+
+    def close(self):
+        """Flush and close the CSV. Print a summary."""
+        if self._csv_file:
+            self._csv_file.close()
+        print(f"\n{'─' * 50}")
+        print(f"  {BOLD}Session Summary{RESET}")
+        print(f"  Target packets : {self.total_target_pkts}")
+        print(f"  Alerts fired   : {self.total_alerts}")
+        print(f"  Destinations   : {len(self.destinations)}")
+        if self._csv_path:
+            print(f"  Session saved  : {GREEN}{self._csv_path}{RESET}")
+            print(f"  Plot it with   : python3 esp-plot.py {self._csv_path}")
+        print(f"{'─' * 50}")
 
     def is_randomized_mac(self, mac: str) -> bool:
         """Check the Locally Administered bit to see if the MAC is spoofed software."""
@@ -134,6 +176,7 @@ class ESPHunter:
                 print(f"   MAC Address : {src} {spoof_tag}")
                 print(f"   Network Name: {ssid_tag}")
                 self.recently_alerted_prox[src] = now
+                self._log_csv(src, dst, pkt_rssi, 0, 0, "PROXIMITY_ALARM")
 
         # --- SPECIFIC TARGET BEHAVIOR TRACKING ---
         if src != self.target_mac:
@@ -143,15 +186,23 @@ class ESPHunter:
         self.timestamps.append(now)
         self.rate_window.append(now)
         self.current_rssi = pkt_rssi
+        self.total_target_pkts += 1
 
         if dst and dst != "ff:ff:ff:ff:ff:ff" and dst not in self.destinations:
             ssid = self.known_networks.get(dst)
             self.destinations[dst] = ssid
             print(f"\n{YELLOW}[TARGET UPDATE]{RESET} ESP32 targeting {BOLD}{dst}{RESET} ('{ssid or 'Waiting...'}')")
+            self._log_csv(src, dst, pkt_rssi, 0, 0, f"TARGET_UPDATE:{dst}")
 
         is_trigger, current_rate = self.check_trigger_behavior(now)
+        alert_type = ""
         if is_trigger:
+            alert_type = "REACTIVE_TRIGGER"
+            self.total_alerts += 1
             print(f"\n{RED}{BOLD}🚨 BEHAVIOR TRIGGER DETECTED! 🚨{RESET} (Rate: {current_rate:.1f} pkt/s | {self.current_rssi} dBm)")
+
+        # Log every target packet to the session CSV
+        self._log_csv(src, dst, pkt_rssi, self.baseline_rate, current_rate, alert_type)
 
         if len(self.rate_window) % 15 == 0:
             print(f"  Target Status: {current_rate:.1f} pkts/sec | Signal: {self.current_rssi} dBm", end="\r")
@@ -163,14 +214,16 @@ def main():
     parser.add_argument("--jam", action="store_true", help="Enable active Deauth countermeasures")
     parser.add_argument("--rssi", type=int, default=-40, help="Alert if ANY device is stronger than this (default: -40)")
     parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore for proximity alarms (can be used multiple times)")
+    parser.add_argument("--no-save", action="store_true", help="Disable automatic CSV session logging")
     args = parser.parse_args()
 
-    hunter = ESPHunter(args.iface, args.target, args.jam, args.rssi, args.exclude)
+    hunter = ESPHunter(args.iface, args.target, args.jam, args.rssi, args.exclude, save_csv=not args.no_save)
 
     try:
         sniff(iface=args.iface, prn=hunter.process_packet, store=False, monitor=True)
     except KeyboardInterrupt:
-        print(f"\n\n{GREEN}Hunt terminated.{RESET}")
+        hunter.close()
+        print(f"\n{GREEN}Hunt terminated.{RESET}")
 
 if __name__ == "__main__":
     main()
