@@ -526,7 +526,7 @@ function poll() {
 
     /* ── networks ── */
     const nets = data.networks || {};
-    const netEntries = Object.entries(nets).sort((a,b) => (b[1].rssi||0) - (a[1].rssi||0));
+    const netEntries = Object.entries(nets).sort((a,b) => (a[1].ssid||'').localeCompare(b[1].ssid||''));
     document.getElementById('netCount').textContent = `(${netEntries.length})`;
     const netDiv = document.getElementById('netList');
     const excluded = data.excluded || [];
