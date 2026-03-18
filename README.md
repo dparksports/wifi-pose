@@ -77,6 +77,9 @@ sudo .venv/bin/python3 detector.py --iface wlan0mon
 | `--iface`, `-i` | `wlan0mon` | Monitor-mode interface to sniff on |
 | `--threshold`, `-t` | `500` | Packets/sec to trigger an alert |
 | `--window`, `-w` | `1.0` | Sliding window size in seconds |
+| `--track` | *(all)* | Only analyse frames involving this MAC (repeatable) |
+| `--dashboard`, `-d` | off | Launch a live web dashboard on `http://localhost:8888` |
+| `--dashboard-port` | `8888` | Port for the web dashboard |
 
 **Example** — alert at 300 pkt/s with a 2-second window:
 
@@ -84,9 +87,41 @@ sudo .venv/bin/python3 detector.py --iface wlan0mon
 sudo .venv/bin/python3 detector.py -i wlan0mon -t 300 -w 2.0
 ```
 
+**Example** — track a specific device and open the dashboard:
+
+```bash
+sudo .venv/bin/python3 detector.py -i wlan0mon --track AA:BB:CC:DD:EE:FF --dashboard
+```
+
 ---
 
-## 4 — Reading the output
+## 4 — Live Dashboard
+
+Pass `--dashboard` (or `-d`) to start a real-time web UI at
+**http://localhost:8888**.
+
+The dashboard shows:
+
+- **Packet-rate timeline** — per-link packets/sec over the last 2 minutes
+- **Frame-type breakdown** — Null Data vs QoS Null vs QoS Data over time
+- **Nearby networks** — SSID, BSSID, channel, and signal strength with bars
+- **Alerts feed** — every threshold-exceeding burst as it happens
+- **MAC address table** — all observed devices sorted by packet count
+
+Data refreshes every second via a JSON API (`/api/data`).
+
+---
+
+## 5 — MAC Address Logging
+
+All unique MAC addresses seen during a capture session are automatically
+logged to `mac_addresses.log` in the working directory.  The log is updated
+every 10 seconds and includes packet counts, signal strength, channel, SSID
+(if the MAC is a known BSSID), and first/last-seen timestamps.
+
+---
+
+## 6 — Reading the output
 
 While running you will see a periodic capture counter.  When a sustained
 high-rate stream is detected you will see an alert like:
@@ -103,7 +138,7 @@ Press **Ctrl+C** to stop.
 
 ---
 
-## 5 — Restore normal Wi-Fi
+## 7 — Restore normal Wi-Fi
 
 ```bash
 sudo airmon-ng stop wlan0mon
@@ -119,6 +154,8 @@ sudo systemctl restart NetworkManager
    and QoS Data (8).
 3. **Track** per-link (src → dst) packet timestamps in a sliding window.
 4. **Alert** when the rate inside any window exceeds the threshold.
+5. **Catalog** nearby networks from Beacon and Probe Response frames.
+6. **Log** every unique MAC address with metadata to disk.
 
 These frame types are the hallmark of CSI-based sensing systems — they carry
 no payload and are transmitted at extreme rates purely to generate CSI
@@ -128,4 +165,4 @@ measurements at the receiver.
 
 ## License
 
-MIT
+Apache License 2.0 — see [LICENSE](LICENSE).
