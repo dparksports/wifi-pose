@@ -82,6 +82,7 @@ class StreamTracker:
         self.rate_history: list = []                     # [{t, links: {key: pps}}]
         self.type_count_history: list = []               # [{t, null, qos_null, qos_data}]
         self.alerts: list = []                           # recent alert dicts
+        self.excluded_macs: Set[str] = set()               # BSSIDs to ignore
         self._rate_snapshot_ts: float = 0.0
 
         # Rolling per-second counters for frame types
@@ -241,6 +242,10 @@ class StreamTracker:
         if self.track_macs:
             if src not in self.track_macs and dst not in self.track_macs:
                 return
+
+        # Skip excluded networks
+        if src in self.excluded_macs or dst in self.excluded_macs:
+            return
 
         key = (src, dst, label)
         self._timestamps[key].append(now)
@@ -524,13 +529,19 @@ function poll() {
     const netEntries = Object.entries(nets).sort((a,b) => (b[1].rssi||0) - (a[1].rssi||0));
     document.getElementById('netCount').textContent = `(${netEntries.length})`;
     const netDiv = document.getElementById('netList');
+    const excluded = data.excluded || [];
     if (netEntries.length) {
       netDiv.innerHTML = netEntries.map(([bssid, n]) => {
         const pct = rssiPercent(n.rssi);
         const col = rssiColor(n.rssi);
         const rssiTxt = n.rssi != null ? `${n.rssi} dBm` : '—';
         const chTxt = n.channel != null ? `CH ${n.channel}` : '';
-        return `<div class="net-row">
+        const isExcluded = excluded.includes(bssid);
+        const chk = isExcluded ? '' : 'checked';
+        const dim = isExcluded ? 'opacity:0.4' : '';
+        return `<div class="net-row" style="${dim}">
+          <input type="checkbox" ${chk} data-bssid="${bssid}"
+                 onchange="toggleNet(this)" style="margin-right:8px;cursor:pointer;accent-color:#58a6ff">
           <span class="net-ssid">${n.ssid || '(hidden)'}</span>
           <span class="net-bssid">${bssid}</span>
           <span class="net-ch">${chTxt}</span>
@@ -578,6 +589,16 @@ function poll() {
   }).catch(() => {});
 }
 
+function toggleNet(el) {
+  const bssid = el.getAttribute('data-bssid');
+  const action = el.checked ? 'include' : 'exclude';
+  fetch('/api/exclude', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({bssid, action})
+  });
+}
+
 setInterval(poll, 1000);
 poll();
 </script>
@@ -607,8 +628,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "alerts": list(self.tracker.alerts),
                     "macs": {k: v for k, v in self.tracker.seen_macs.items()},
                     "networks": {k: v for k, v in self.tracker.networks.items()},
+                    "excluded": list(self.tracker.excluded_macs),
                 }
             self._send(200, "application/json", json.dumps(payload).encode())
+        else:
+            self._send(404, "text/plain", b"Not found")
+
+    def do_POST(self):
+        if self.path == "/api/exclude":
+            length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(length)) if length else {}
+            bssid = body.get("bssid", "").lower()
+            action = body.get("action", "exclude")
+            if bssid:
+                with self.tracker.lock:
+                    if action == "exclude":
+                        self.tracker.excluded_macs.add(bssid)
+                    else:
+                        self.tracker.excluded_macs.discard(bssid)
+            self._send(200, "application/json", b'{"ok":true}')
         else:
             self._send(404, "text/plain", b"Not found")
 
