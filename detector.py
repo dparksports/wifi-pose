@@ -78,6 +78,10 @@ class StreamTracker:
         self._timestamps: Dict[Tuple[str, str, str], list] = defaultdict(list)
         self._alerted: Dict[Tuple[str, str, str], float] = {}
 
+        # Evasion tracking
+        self._microburst_timestamps: Dict[Tuple[str, str, str], list] = defaultdict(list)
+        self._payload_sizes: Dict[Tuple[str, str, str], list] = defaultdict(list)
+
         # --- data exposed to the dashboard / logs ---
         self.lock = threading.RLock()
         self.seen_macs: Dict[str, dict] = {}           # mac -> {first, last, count}
@@ -314,6 +318,33 @@ class StreamTracker:
         if pps >= self.threshold:
             self._alert(key, pps, now)
 
+        # ---- Advanced Evasion Detection ----
+        
+        # 1. Micro-burst Detection (Evasion 2)
+        # Track packets over a 1.0 second window instead of the main 10s window
+        self._microburst_timestamps[key].append(now)
+        while self._microburst_timestamps[key] and self._microburst_timestamps[key][0] < now - 1.0:
+            self._microburst_timestamps[key].pop(0)
+            
+        mb_rate = len(self._microburst_timestamps[key])
+        if mb_rate > 100:  # > 100 packets in a single second
+            self._alert(key, mb_rate, now, evasion_type="Micro-burst Sensing")
+
+        # 2. Uniform Payload Size (Piggybacking - Evasion 1)
+        # Track the raw byte size of the last 50 data frames
+        self._payload_sizes[key].append(len(pkt))
+        if len(self._payload_sizes[key]) > 50:
+            self._payload_sizes[key].pop(0)
+            
+        # If rate is moderately high (>20pps) and sizes are unnaturally uniform
+        if pps > 20 and len(self._payload_sizes[key]) == 50:
+            sizes = self._payload_sizes[key]
+            # Find most common packet size
+            most_common = max(set(sizes), key=sizes.count)
+            # If 95% of packets are the exact same byte length, it's likely a sensing stream
+            if sizes.count(most_common) >= 47:
+                self._alert(key, pps, now, evasion_type=f"Uniform Payload Piggybacking ({most_common}B)")
+
     def _take_rate_snapshot(self, now: float) -> None:
         self._rate_snapshot_ts = now
 
@@ -347,7 +378,7 @@ class StreamTracker:
             if len(self.type_count_history) > 120:
                 self.type_count_history.pop(0)
 
-    def _alert(self, key: Tuple[str, str, str], pps: float, now: float) -> None:
+    def _alert(self, key: Tuple[str, str, str], pps: float, now: float, evasion_type: str = None) -> None:
         last = self._alerted.get(key, 0.0)
         if now - last < 1.0:
             return
@@ -358,17 +389,30 @@ class StreamTracker:
 
         alert_obj = {
             "time": ts, "src": src, "dst": dst,
-            "type": label, "rate": round(pps),
+            "type": label if not evasion_type else f"{label} (Evasion)", 
+            "rate": round(pps),
+            "evasion": evasion_type
         }
         with self.lock:
             self.alerts.append(alert_obj)
             if len(self.alerts) > 200:
                 self.alerts.pop(0)
 
+        # Append alert to a permanent log file for analysis later
+        try:
+            with open("sensing_alerts.jsonl", "a") as f:
+                f.write(json.dumps(alert_obj) + "\n")
+        except Exception as e:
+            pass
+
+        alert_title = "Potential Active Sensing Stream detected!"
+        if evasion_type:
+            alert_title = f"EVASIVE Sensing Detected: {evasion_type}!"
+
         print(
             f"{RED}{BOLD}⚠  ALERT  ⚠{RESET}  "
             f"{CYAN}[{ts}]{RESET}  "
-            f"Potential Active Sensing Stream detected!\n"
+            f"{alert_title}\n"
             f"   {YELLOW}Source:{RESET}      {src}\n"
             f"   {YELLOW}Destination:{RESET} {dst}\n"
             f"   {YELLOW}Frame type:{RESET}  {label}\n"
