@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
 ESP32 Hunter & Proximity Tracker (Dashboard Edition)
+===================================================
+A live, flicker-free terminal dashboard to hunt down rogue IoT devices,
+track MAC spoofing, and measure physical proximity via RF signal strength.
 """
 
 import argparse
 import time
-import csv
-from datetime import datetime
 from collections import deque
 from scapy.all import sniff, Dot11, Dot11Elt, RadioTap
 
@@ -31,8 +32,8 @@ class ESPHunter:
         
         # Dashboard tracking
         self.devices = {} 
-        self.recent_alerts = deque(maxlen=5) # Now stores dictionaries instead of strings
-        self.alert_history = {} # Tracks all alarm timestamps per MAC to calculate averages
+        self.recent_alerts = deque(maxlen=5) 
+        self.alert_history = {} 
         self.last_draw = 0.0
         self.recently_alerted_prox = {}
 
@@ -50,7 +51,7 @@ class ESPHunter:
         if dot11.type == 0 and dot11.subtype in (8, 5): 
             bssid = (dot11.addr3 or dot11.addr2 or "").lower()
             if not bssid or bssid == "ff:ff:ff:ff:ff:ff":
-                return
+                return None
             ssid = ""
             elt = pkt.getlayer(Dot11Elt)
             while elt:
@@ -67,24 +68,28 @@ class ESPHunter:
         return None
 
     def draw_dashboard(self):
-        print("\033[2J\033[H", end="")
+        now = time.time()
+        output = []
+        
+        # Move cursor to top-left (no flicker)
+        output.append("\033[H") 
         
         filter_text = f" | Filter: > {self.min_rssi} dBm | Timeout: {self.timeout}s" 
-        print(f"{BOLD}{CYAN}📡 ESP-HUNTER DASHBOARD 📡{RESET} | Interface: {self.interface} | Target: {self.target_mac}{filter_text}")
-        print(f"Exclusions: {', '.join(self.excluded_macs) if self.excluded_macs else 'None'}")
-        print("-" * 85)
-        print(f"{'BSSID':<18} {'STATION':<18} {'PWR':<5} {'FRAMES':<8} {'PROBES/NOTES'}")
-        print("-" * 85)
+        output.append(f"{BOLD}{CYAN}📡 ESP-HUNTER DASHBOARD 📡{RESET} | Interface: {self.interface} | Target: {self.target_mac}{filter_text}\033[K")
+        output.append(f"Exclusions: {', '.join(self.excluded_macs) if self.excluded_macs else 'None'}\033[K")
+        output.append("-" * 85 + "\033[K")
+        output.append(f"{'BSSID':<18} {'STATION':<18} {'PWR':<5} {'FRAMES':<8} {'PROBES/NOTES'}\033[K")
+        output.append("-" * 85 + "\033[K")
 
+        # Sort by signal strength
         sorted_devices = sorted(self.devices.items(), key=lambda x: x[1]['pwr'], reverse=True)
-        now = time.time()
 
         for mac, data in sorted_devices:
-            # --- NEW EXCLUSION LOGIC ---
-            # Completely hide excluded MACs from the dashboard
+            # 1. Hide excluded MACs entirely
             if mac in self.excluded_macs:
                 continue
 
+            # Identify target's parent router
             target_bssid = None
             if self.target_mac in self.devices:
                 target_bssid = self.devices[self.target_mac]['bssid']
@@ -92,14 +97,17 @@ class ESPHunter:
             is_target_group = (mac == self.target_mac) or (target_bssid and mac == target_bssid)
             is_stale = (now - data['last_seen']) > self.timeout
 
+            # 2. Hide silent background devices
             if is_stale and not is_target_group:
                 continue
 
+            # 3. Hide weak background devices
             if self.min_rssi > -100 and data['pwr'] < self.min_rssi and not is_target_group:
                 continue
 
             bssid_str = data['bssid'] if data['bssid'] else "(not associated)"
             
+            # 4. Target loss indicator
             if is_stale and is_target_group:
                 pwr_str = "LOST"
             else:
@@ -111,27 +119,32 @@ class ESPHunter:
             if data['is_spoof']:
                 probes += f" {MAGENTA}[SPOOFED]{RESET}"
 
-            print(f"{bssid_str:<18} {station_str:<18} {pwr_str:<5} {data['frames']:<8} {probes}")
+            output.append(f"{bssid_str:<18} {station_str:<18} {pwr_str:<5} {data['frames']:<8} {probes}\033[K")
 
-        # --- UPDATED LIVE ALARM DOCK ---
+        # Live Alarm Dock
         if self.recent_alerts:
-            print("\n" + "=" * 85)
-            print(f"{RED}{BOLD}🚨 RECENT PROXIMITY ALARMS (Stronger than {self.rssi_trap} dBm) 🚨{RESET}")
+            output.append("\n" + "=" * 85 + "\033[K")
+            output.append(f"{RED}{BOLD}🚨 RECENT PROXIMITY ALARMS (Stronger than {self.rssi_trap} dBm) 🚨{RESET}\033[K")
             for alert in self.recent_alerts:
                 mac = alert['mac']
                 history = self.alert_history[mac]
                 
-                # Calculate Live Stats
+                # Live stats calculation
                 last_sec_ago = int(now - alert['time'])
                 
                 avg_str = "N/A"
                 if len(history) > 1:
-                    # Calculate intervals between all recorded alarms for this MAC
                     intervals = [history[i] - history[i-1] for i in range(1, len(history))]
                     avg_interval = int(sum(intervals) / len(intervals))
                     avg_str = f"{avg_interval}s"
 
-                print(f"🔥 {alert['time_str']} | {BOLD}{alert['pwr']} dBm{RESET} | MAC: {mac} {alert['spoof_tag']} | Net: {alert['ssid_tag']} | {CYAN}Last: {last_sec_ago}s ago | Avg Int: {avg_str}{RESET}")
+                output.append(f"🔥 {alert['time_str']} | {BOLD}{alert['pwr']} dBm{RESET} | MAC: {mac} {alert['spoof_tag']} | Net: {alert['ssid_tag']} | {CYAN}Last: {last_sec_ago}s ago | Avg Int: {avg_str}{RESET}\033[K")
+
+        # Clear remaining terminal lines below our draw space
+        output.append("\033[J")
+        
+        # Blast the entire frame to the screen instantly
+        print("\n".join(output), end="", flush=True)
 
     def process_packet(self, pkt):
         if not pkt.haslayer(Dot11):
@@ -179,18 +192,17 @@ class ESPHunter:
         elif dst in self.known_networks:
              self.devices[src]["probes"].add(self.known_networks[dst])
 
+        # Alarm Logic
         if pkt_rssi >= self.rssi_trap and src not in self.excluded_macs:
             last_alert = self.recently_alerted_prox.get(src, 0)
             if now - last_alert > 60.0:  
                 ssid_tag = list(self.devices[src]["probes"])[0] if self.devices[src]["probes"] else "Unknown"
                 spoof_tag = f"{MAGENTA}[SPOOFED]{RESET}" if self.devices[src]["is_spoof"] else "[HARDWARE]"
                 
-                # Update alarm history for averages
                 if src not in self.alert_history:
                     self.alert_history[src] = []
                 self.alert_history[src].append(now)
 
-                # Store raw data so the dashboard can render it dynamically
                 alert_data = {
                     'mac': src,
                     'pwr': pkt_rssi,
@@ -203,18 +215,19 @@ class ESPHunter:
                 self.recent_alerts.appendleft(alert_data)
                 self.recently_alerted_prox[src] = now
 
+        # Limit screen redraws to twice a second to save CPU
         if now - self.last_draw > 0.5:
             self.draw_dashboard()
             self.last_draw = now
 
 def main():
     parser = argparse.ArgumentParser(description="ESP32 Fox Hunter Dashboard")
-    parser.add_argument("-i", "--iface", required=True, help="Monitor mode interface")
-    parser.add_argument("-t", "--target", default="00:00:00:00:00:00", help="MAC address to highlight")
+    parser.add_argument("-i", "--iface", required=True, help="Monitor mode interface (e.g., wlan0mon)")
+    parser.add_argument("-t", "--target", default="00:00:00:00:00:00", help="Target MAC address to highlight")
     parser.add_argument("--rssi", type=int, default=-40, help="Proximity Alarm threshold (default: -40)")
     parser.add_argument("--min-rssi", type=int, default=-100, help="Hide devices weaker than this (e.g., -50)")
     parser.add_argument("--timeout", type=int, default=15, help="Seconds before a silent device is hidden (default: 15)")
-    parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore for alarms")
+    parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore completely")
     args = parser.parse_args()
 
     hunter = ESPHunter(args.iface, args.target, args.rssi, args.min_rssi, args.timeout, args.exclude)
@@ -222,7 +235,8 @@ def main():
     try:
         sniff(iface=args.iface, prn=hunter.process_packet, store=False, monitor=True)
     except KeyboardInterrupt:
-        print(f"\n{GREEN}Hunt terminated.{RESET}")
+        # Move cursor below the dashboard on exit so we don't overwrite it
+        print(f"\n\n{GREEN}Hunt terminated.{RESET}")
 
 if __name__ == "__main__":
     main()
