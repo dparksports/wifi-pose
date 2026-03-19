@@ -34,6 +34,11 @@ class ESPHunter:
         self.devices = {} 
         self.recent_alerts = deque(maxlen=5) 
         self.alert_history = {} 
+        
+        # --- NEW: Target Activity Tracking ---
+        self.target_destinations = set() 
+        self.recent_target_events = deque(maxlen=4) 
+        
         self.last_draw = 0.0
         self.recently_alerted_prox = {}
 
@@ -71,7 +76,6 @@ class ESPHunter:
         now = time.time()
         output = []
         
-        # Move cursor to top-left (no flicker)
         output.append("\033[H") 
         
         filter_text = f" | Filter: > {self.min_rssi} dBm | Timeout: {self.timeout}s" 
@@ -81,15 +85,12 @@ class ESPHunter:
         output.append(f"{'BSSID':<18} {'STATION':<18} {'PWR':<5} {'FRAMES':<8} {'PROBES/NOTES'}\033[K")
         output.append("-" * 85 + "\033[K")
 
-        # Sort by signal strength
         sorted_devices = sorted(self.devices.items(), key=lambda x: x[1]['pwr'], reverse=True)
 
         for mac, data in sorted_devices:
-            # 1. Hide excluded MACs entirely
             if mac in self.excluded_macs:
                 continue
 
-            # Identify target's parent router
             target_bssid = None
             if self.target_mac in self.devices:
                 target_bssid = self.devices[self.target_mac]['bssid']
@@ -97,17 +98,14 @@ class ESPHunter:
             is_target_group = (mac == self.target_mac) or (target_bssid and mac == target_bssid)
             is_stale = (now - data['last_seen']) > self.timeout
 
-            # 2. Hide silent background devices
             if is_stale and not is_target_group:
                 continue
 
-            # 3. Hide weak background devices
             if self.min_rssi > -100 and data['pwr'] < self.min_rssi and not is_target_group:
                 continue
 
             bssid_str = data['bssid'] if data['bssid'] else "(not associated)"
             
-            # 4. Target loss indicator
             if is_stale and is_target_group:
                 pwr_str = "LOST"
             else:
@@ -121,6 +119,13 @@ class ESPHunter:
 
             output.append(f"{bssid_str:<18} {station_str:<18} {pwr_str:<5} {data['frames']:<8} {probes}\033[K")
 
+        # --- NEW: Target Events Dock ---
+        if self.recent_target_events:
+            output.append("\n" + "=" * 85 + "\033[K")
+            output.append(f"{YELLOW}{BOLD}🎯 RECENT TARGET ACTIVITY 🎯{RESET}\033[K")
+            for event in self.recent_target_events:
+                output.append(event + "\033[K")
+
         # Live Alarm Dock
         if self.recent_alerts:
             output.append("\n" + "=" * 85 + "\033[K")
@@ -129,7 +134,6 @@ class ESPHunter:
                 mac = alert['mac']
                 history = self.alert_history[mac]
                 
-                # Live stats calculation
                 last_sec_ago = int(now - alert['time'])
                 
                 avg_str = "N/A"
@@ -140,10 +144,7 @@ class ESPHunter:
 
                 output.append(f"🔥 {alert['time_str']} | {BOLD}{alert['pwr']} dBm{RESET} | MAC: {mac} {alert['spoof_tag']} | Net: {alert['ssid_tag']} | {CYAN}Last: {last_sec_ago}s ago | Avg Int: {avg_str}{RESET}\033[K")
 
-        # Clear remaining terminal lines below our draw space
         output.append("\033[J")
-        
-        # Blast the entire frame to the screen instantly
         print("\n".join(output), end="", flush=True)
 
     def process_packet(self, pkt):
@@ -192,6 +193,15 @@ class ESPHunter:
         elif dst in self.known_networks:
              self.devices[src]["probes"].add(self.known_networks[dst])
 
+        # --- NEW: Target Destination Tracking Logic ---
+        if src == self.target_mac and dst and dst != "ff:ff:ff:ff:ff:ff":
+            if dst not in self.target_destinations:
+                self.target_destinations.add(dst)
+                ssid = self.known_networks.get(dst, "Waiting...")
+                time_str = time.strftime('%H:%M:%S')
+                event_msg = f"{YELLOW}[TARGET UPDATE]{RESET} {time_str} | ESP32 targeting {BOLD}{dst}{RESET} ('{ssid}')"
+                self.recent_target_events.appendleft(event_msg)
+
         # Alarm Logic
         if pkt_rssi >= self.rssi_trap and src not in self.excluded_macs:
             last_alert = self.recently_alerted_prox.get(src, 0)
@@ -215,7 +225,6 @@ class ESPHunter:
                 self.recent_alerts.appendleft(alert_data)
                 self.recently_alerted_prox[src] = now
 
-        # Limit screen redraws to twice a second to save CPU
         if now - self.last_draw > 0.5:
             self.draw_dashboard()
             self.last_draw = now
@@ -235,7 +244,6 @@ def main():
     try:
         sniff(iface=args.iface, prn=hunter.process_packet, store=False, monitor=True)
     except KeyboardInterrupt:
-        # Move cursor below the dashboard on exit so we don't overwrite it
         print(f"\n\n{GREEN}Hunt terminated.{RESET}")
 
 if __name__ == "__main__":
