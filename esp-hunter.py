@@ -19,18 +19,20 @@ BOLD = "\033[1m"
 RESET = "\033[0m"
 
 class ESPHunter:
-    def __init__(self, interface: str, target_mac: str, rssi_trap: int, min_rssi: int, exclude_macs: list):
+    def __init__(self, interface: str, target_mac: str, rssi_trap: int, min_rssi: int, timeout: int, exclude_macs: list):
         self.interface = interface
         self.target_mac = target_mac.lower()
         self.rssi_trap = rssi_trap
         self.min_rssi = min_rssi
+        self.timeout = timeout
         self.excluded_macs = {m.lower() for m in exclude_macs} if exclude_macs else set()
         
         self.known_networks = {}   
         
         # Dashboard tracking
         self.devices = {} 
-        self.recent_alerts = deque(maxlen=5) 
+        self.recent_alerts = deque(maxlen=5) # Now stores dictionaries instead of strings
+        self.alert_history = {} # Tracks all alarm timestamps per MAC to calculate averages
         self.last_draw = 0.0
         self.recently_alerted_prox = {}
 
@@ -67,8 +69,7 @@ class ESPHunter:
     def draw_dashboard(self):
         print("\033[2J\033[H", end="")
         
-        # Updated header to show the active display filter
-        filter_text = f" | Display Filter: > {self.min_rssi} dBm" if self.min_rssi > -100 else ""
+        filter_text = f" | Filter: > {self.min_rssi} dBm | Timeout: {self.timeout}s" 
         print(f"{BOLD}{CYAN}📡 ESP-HUNTER DASHBOARD 📡{RESET} | Interface: {self.interface} | Target: {self.target_mac}{filter_text}")
         print(f"Exclusions: {', '.join(self.excluded_macs) if self.excluded_macs else 'None'}")
         print("-" * 85)
@@ -76,15 +77,33 @@ class ESPHunter:
         print("-" * 85)
 
         sorted_devices = sorted(self.devices.items(), key=lambda x: x[1]['pwr'], reverse=True)
+        now = time.time()
 
         for mac, data in sorted_devices:
-            # --- NEW FILTER LOGIC ---
-            # Skip drawing this row if the signal is weaker than the minimum threshold
-            if self.min_rssi > -100 and data['pwr'] < self.min_rssi:
+            # --- NEW EXCLUSION LOGIC ---
+            # Completely hide excluded MACs from the dashboard
+            if mac in self.excluded_macs:
+                continue
+
+            target_bssid = None
+            if self.target_mac in self.devices:
+                target_bssid = self.devices[self.target_mac]['bssid']
+
+            is_target_group = (mac == self.target_mac) or (target_bssid and mac == target_bssid)
+            is_stale = (now - data['last_seen']) > self.timeout
+
+            if is_stale and not is_target_group:
+                continue
+
+            if self.min_rssi > -100 and data['pwr'] < self.min_rssi and not is_target_group:
                 continue
 
             bssid_str = data['bssid'] if data['bssid'] else "(not associated)"
-            pwr_str = str(data['pwr']) if data['pwr'] != -100 else "-1"
+            
+            if is_stale and is_target_group:
+                pwr_str = "LOST"
+            else:
+                pwr_str = str(data['pwr']) if data['pwr'] != -100 else "-1"
             
             station_str = f"{YELLOW}{mac}{RESET}" if mac == self.target_mac else mac
             
@@ -94,11 +113,25 @@ class ESPHunter:
 
             print(f"{bssid_str:<18} {station_str:<18} {pwr_str:<5} {data['frames']:<8} {probes}")
 
+        # --- UPDATED LIVE ALARM DOCK ---
         if self.recent_alerts:
             print("\n" + "=" * 85)
             print(f"{RED}{BOLD}🚨 RECENT PROXIMITY ALARMS (Stronger than {self.rssi_trap} dBm) 🚨{RESET}")
             for alert in self.recent_alerts:
-                print(alert)
+                mac = alert['mac']
+                history = self.alert_history[mac]
+                
+                # Calculate Live Stats
+                last_sec_ago = int(now - alert['time'])
+                
+                avg_str = "N/A"
+                if len(history) > 1:
+                    # Calculate intervals between all recorded alarms for this MAC
+                    intervals = [history[i] - history[i-1] for i in range(1, len(history))]
+                    avg_interval = int(sum(intervals) / len(intervals))
+                    avg_str = f"{avg_interval}s"
+
+                print(f"🔥 {alert['time_str']} | {BOLD}{alert['pwr']} dBm{RESET} | MAC: {mac} {alert['spoof_tag']} | Net: {alert['ssid_tag']} | {CYAN}Last: {last_sec_ago}s ago | Avg Int: {avg_str}{RESET}")
 
     def process_packet(self, pkt):
         if not pkt.haslayer(Dot11):
@@ -128,8 +161,11 @@ class ESPHunter:
                 "pwr": -100, 
                 "frames": 0, 
                 "probes": set(),
-                "is_spoof": self.is_randomized_mac(src)
+                "is_spoof": self.is_randomized_mac(src),
+                "last_seen": now
             }
+        else:
+            self.devices[src]["last_seen"] = now 
         
         self.devices[src]["frames"] += 1
         if pkt_rssi != -100:
@@ -149,8 +185,22 @@ class ESPHunter:
                 ssid_tag = list(self.devices[src]["probes"])[0] if self.devices[src]["probes"] else "Unknown"
                 spoof_tag = f"{MAGENTA}[SPOOFED]{RESET}" if self.devices[src]["is_spoof"] else "[HARDWARE]"
                 
-                alert_msg = f"🔥 {time.strftime('%H:%M:%S')} | {BOLD}{pkt_rssi} dBm{RESET} | MAC: {src} {spoof_tag} | Net: {ssid_tag}"
-                self.recent_alerts.appendleft(alert_msg)
+                # Update alarm history for averages
+                if src not in self.alert_history:
+                    self.alert_history[src] = []
+                self.alert_history[src].append(now)
+
+                # Store raw data so the dashboard can render it dynamically
+                alert_data = {
+                    'mac': src,
+                    'pwr': pkt_rssi,
+                    'spoof_tag': spoof_tag,
+                    'ssid_tag': ssid_tag,
+                    'time_str': time.strftime('%H:%M:%S'),
+                    'time': now
+                }
+                
+                self.recent_alerts.appendleft(alert_data)
                 self.recently_alerted_prox[src] = now
 
         if now - self.last_draw > 0.5:
@@ -162,15 +212,12 @@ def main():
     parser.add_argument("-i", "--iface", required=True, help="Monitor mode interface")
     parser.add_argument("-t", "--target", default="00:00:00:00:00:00", help="MAC address to highlight")
     parser.add_argument("--rssi", type=int, default=-40, help="Proximity Alarm threshold (default: -40)")
-    
-    # --- NEW ARGUMENT ---
-    parser.add_argument("--min-rssi", type=int, default=-100, help="Hide devices from the dashboard weaker than this (e.g., -50)")
-    
+    parser.add_argument("--min-rssi", type=int, default=-100, help="Hide devices weaker than this (e.g., -50)")
+    parser.add_argument("--timeout", type=int, default=15, help="Seconds before a silent device is hidden (default: 15)")
     parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore for alarms")
     args = parser.parse_args()
 
-    # Pass the new argument into the class
-    hunter = ESPHunter(args.iface, args.target, args.rssi, args.min_rssi, args.exclude)
+    hunter = ESPHunter(args.iface, args.target, args.rssi, args.min_rssi, args.timeout, args.exclude)
 
     try:
         sniff(iface=args.iface, prn=hunter.process_packet, store=False, monitor=True)
