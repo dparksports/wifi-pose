@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 """
-ESP32 Hunter & Proximity Tracker
-================================
-Tracks specific MAC behaviors AND acts as an RF Geiger Counter to 
-hunt down devices based on sheer physical signal strength.
-Includes exclusions/whitelisting for your own home equipment.
-
-Usage:
-    sudo python3 esp_hunter.py -i wlan0mon -t 26:4c:ab:4e:fb:25 --rssi -40 -e e4:38:83:53:57:82
+ESP32 Hunter & Proximity Tracker (Dashboard Edition)
 """
 
 import argparse
 import time
-import statistics
 import csv
 from datetime import datetime
 from collections import deque
-from scapy.all import sniff, Dot11, Dot11Elt, RadioTap, Dot11Deauth, sendp
+from scapy.all import sniff, Dot11, Dot11Elt, RadioTap
 
 RED = "\033[91m"
 GREEN = "\033[92m"
@@ -27,97 +19,29 @@ BOLD = "\033[1m"
 RESET = "\033[0m"
 
 class ESPHunter:
-    def __init__(self, interface: str, target_mac: str, enable_jamming: bool, rssi_trap: int, exclude_macs: list, save_csv: bool = True):
+    def __init__(self, interface: str, target_mac: str, rssi_trap: int, exclude_macs: list):
         self.interface = interface
         self.target_mac = target_mac.lower()
-        self.enable_jamming = enable_jamming
         self.rssi_trap = rssi_trap
         self.excluded_macs = {m.lower() for m in exclude_macs} if exclude_macs else set()
         
-        self.last_seen = 0.0
-        self.current_rssi = None
         self.known_networks = {}   
-        self.destinations = {}     
         
-        self.timestamps = deque(maxlen=50)       
-        self.rate_window = deque(maxlen=100)     
-        self.baseline_rate = 0.0
-        self.total_target_pkts = 0
-        self.total_alerts = 0
-
-        # Prevent spamming proximity alerts for the same MAC
+        # Dashboard tracking
+        self.devices = {} # Tracks all seen MACs
+        self.recent_alerts = deque(maxlen=5) # Keeps the last 5 proximity alerts
+        self.last_draw = 0.0
         self.recently_alerted_prox = {}
 
-        # CSV session logging
-        self._csv_file = None
-        self._csv_writer = None
-        self._csv_path = None
-        if save_csv:
-            self._csv_path = f"esp_session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
-            self._csv_file = open(self._csv_path, "w", newline="")
-            self._csv_writer = csv.writer(self._csv_file)
-            self._csv_writer.writerow([
-                "Timestamp", "Source", "Destination", "Network_Name",
-                "RSSI_dBm", "Baseline_Rate", "Current_Rate", "Alert_Type",
-            ])
-        
         print(f"\n{BOLD}{CYAN}📡 ESP32 Fox Hunt Initialized 📡{RESET}")
-        print(f"Behavior Target : {self.target_mac}")
-        print(f"Proximity Trap  : Alerting on ANY device stronger than {self.rssi_trap} dBm")
-        if self.excluded_macs:
-            print(f"Whitelisted     : {', '.join(self.excluded_macs)} (Ignored by Proximity Trap)")
-        if self._csv_path:
-            print(f"Session Log     : {GREEN}{self._csv_path}{RESET}")
-        print(f"Interface       : {self.interface}")
-        print("Listening for rogue transmissions...\n")
-
-    def _log_csv(self, src: str, dst: str, rssi, baseline: float, current: float, alert: str = ""):
-        """Append one row to the session CSV."""
-        if not self._csv_writer:
-            return
-        ssid = self.known_networks.get(dst, self.known_networks.get(src, ""))
-        self._csv_writer.writerow([
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
-            src, dst, ssid, rssi, round(baseline, 4), round(current, 4), alert,
-        ])
-        self._csv_file.flush()
-
-    def close(self):
-        """Flush and close the CSV. Print a summary."""
-        if self._csv_file:
-            self._csv_file.close()
-        print(f"\n{'─' * 50}")
-        print(f"  {BOLD}Session Summary{RESET}")
-        print(f"  Target packets : {self.total_target_pkts}")
-        print(f"  Alerts fired   : {self.total_alerts}")
-        print(f"  Destinations   : {len(self.destinations)}")
-        if self._csv_path:
-            print(f"  Session saved  : {GREEN}{self._csv_path}{RESET}")
-            print(f"  Plot it with   : python3 esp-plot.py {self._csv_path}")
-        print(f"{'─' * 50}")
+        print("Listening for transmissions... Dashboard will appear in a moment.\n")
 
     def is_randomized_mac(self, mac: str) -> bool:
-        """Check the Locally Administered bit to see if the MAC is spoofed software."""
         try:
             first_octet = int(mac.split(':')[0], 16)
             return bool(first_octet & 0x02)
         except:
             return False
-
-    def check_trigger_behavior(self, now):
-        while self.rate_window and self.rate_window[0] < now - 60:
-            self.rate_window.popleft()
-            
-        total_last_60s = len(self.rate_window)
-        recent_burst = sum(1 for t in self.rate_window if t > now - 2)
-        
-        slow_packets = total_last_60s - recent_burst
-        self.baseline_rate = slow_packets / 58.0 if slow_packets > 0 else 0.1
-        current_rate = recent_burst / 2.0
-        
-        if current_rate > (self.baseline_rate * 5) and current_rate > 5:
-            return True, current_rate
-        return False, current_rate
 
     def extract_ssid(self, pkt, dot11):
         if dot11.type == 0 and dot11.subtype in (8, 5): 
@@ -130,99 +54,128 @@ class ESPHunter:
                 if elt.ID == 0:  
                     try:
                         ssid = elt.info.decode("utf-8", errors="ignore")
-                    except Exception:
+                    except:
                         pass
                     break
                 elt = elt.payload.getlayer(Dot11Elt)
             if ssid:
                 self.known_networks[bssid] = ssid
+                return ssid
+        return None
+
+    def draw_dashboard(self):
+        """Clears the screen and draws the airodump-style table."""
+        # Clear terminal and move cursor to top-left
+        print("\033[2J\033[H", end="")
+        
+        print(f"{BOLD}{CYAN}📡 ESP-HUNTER DASHBOARD 📡{RESET} | Interface: {self.interface} | Target: {self.target_mac}")
+        print(f"Exclusions: {', '.join(self.excluded_macs) if self.excluded_macs else 'None'}")
+        print("-" * 85)
+        print(f"{'BSSID':<18} {'STATION':<18} {'PWR':<5} {'FRAMES':<8} {'PROBES/NOTES'}")
+        print("-" * 85)
+
+        # Sort devices by highest signal strength (PWR)
+        sorted_devices = sorted(self.devices.items(), key=lambda x: x[1]['pwr'], reverse=True)
+
+        for mac, data in sorted_devices:
+            # Format the columns
+            bssid_str = data['bssid'] if data['bssid'] else "(not associated)"
+            pwr_str = str(data['pwr']) if data['pwr'] != -100 else "-1"
+            
+            # Highlight target MAC in Yellow
+            station_str = f"{YELLOW}{mac}{RESET}" if mac == self.target_mac else mac
+            
+            # Combine SSIDs if probing multiple
+            probes = ", ".join(list(data['probes'])[:2]) 
+            if data['is_spoof']:
+                probes += f" {MAGENTA}[SPOOFED]{RESET}"
+
+            print(f"{bssid_str:<18} {station_str:<18} {pwr_str:<5} {data['frames']:<8} {probes}")
+
+        # Print Alarms at the bottom
+        if self.recent_alerts:
+            print("\n" + "=" * 85)
+            print(f"{RED}{BOLD}🚨 RECENT PROXIMITY ALARMS (Stronger than {self.rssi_trap} dBm) 🚨{RESET}")
+            for alert in self.recent_alerts:
+                print(alert)
 
     def process_packet(self, pkt):
         if not pkt.haslayer(Dot11):
             return
 
         dot11 = pkt.getlayer(Dot11)
-        
-        # Always extract SSIDs first so we learn the name of whitelisted routers
-        self.extract_ssid(pkt, dot11)
+        found_ssid = self.extract_ssid(pkt, dot11)
 
         src = (dot11.addr2 or "").lower()
         dst = (dot11.addr1 or "").lower()
+        bssid = (dot11.addr3 or "").lower()
         now = time.time()
 
-        # --- WHITELIST CHECK ---
-        # If the packet was SENT by your router, ignore it completely so it doesn't trigger the proximity alarm.
-        if src in self.excluded_macs:
+        if not src or src == "ff:ff:ff:ff:ff:ff":
             return
 
-        # Extract Signal Strength (RSSI)
-        pkt_rssi = None
+        # Extract Signal Strength
+        pkt_rssi = -100
         if pkt.haslayer(RadioTap):
             rt = pkt.getlayer(RadioTap)
             sig = getattr(rt, "dBm_AntSignal", None)
             if sig is not None:
                 pkt_rssi = int(sig)
 
-        # --- UNIVERSAL PROXIMITY TRAP (Catches MAC Spoofing) ---
-        if pkt_rssi is not None and pkt_rssi >= self.rssi_trap and src != "ff:ff:ff:ff:ff:ff":
+        # --- UPDATE DEVICE TRACKER ---
+        if src not in self.devices:
+            self.devices[src] = {
+                "bssid": None, 
+                "pwr": -100, 
+                "frames": 0, 
+                "probes": set(),
+                "is_spoof": self.is_randomized_mac(src)
+            }
+        
+        self.devices[src]["frames"] += 1
+        if pkt_rssi != -100:
+            self.devices[src]["pwr"] = pkt_rssi
+        
+        # If the packet has a destination that is a known network, mark it as associated
+        if bssid in self.known_networks:
+            self.devices[src]["bssid"] = bssid
+        
+        # If we extracted an SSID directly from this packet, add it to probes
+        if found_ssid:
+            self.devices[src]["probes"].add(found_ssid)
+        # Or if we know the SSID of the destination, add that
+        elif dst in self.known_networks:
+             self.devices[src]["probes"].add(self.known_networks[dst])
+
+        # --- PROXIMITY ALARM ---
+        if pkt_rssi >= self.rssi_trap and src not in self.excluded_macs:
             last_alert = self.recently_alerted_prox.get(src, 0)
-            if now - last_alert > 5.0:  # Only alert once every 5 seconds per MAC
-                is_spoof = self.is_randomized_mac(src)
-                spoof_tag = f"{MAGENTA}[SPOOFED MAC]{RESET}" if is_spoof else "[HARDWARE MAC]"
-                ssid_tag = self.known_networks.get(src, "Unknown/Hidden")
+            if now - last_alert > 60.0:  
+                ssid_tag = list(self.devices[src]["probes"])[0] if self.devices[src]["probes"] else "Unknown"
+                spoof_tag = f"{MAGENTA}[SPOOFED]{RESET}" if self.devices[src]["is_spoof"] else "[HARDWARE]"
                 
-                print(f"\n{RED}{BOLD}🔥 PROXIMITY ALARM 🔥{RESET}")
-                print(f"   Device is extremely close: {BOLD}{pkt_rssi} dBm{RESET}")
-                print(f"   MAC Address : {src} {spoof_tag}")
-                print(f"   Network Name: {ssid_tag}")
+                alert_msg = f"🔥 {time.strftime('%H:%M:%S')} | {BOLD}{pkt_rssi} dBm{RESET} | MAC: {src} {spoof_tag} | Net: {ssid_tag}"
+                self.recent_alerts.appendleft(alert_msg)
                 self.recently_alerted_prox[src] = now
-                self._log_csv(src, dst, pkt_rssi, 0, 0, "PROXIMITY_ALARM")
 
-        # --- SPECIFIC TARGET BEHAVIOR TRACKING ---
-        if src != self.target_mac:
-            return
-
-        self.last_seen = now
-        self.timestamps.append(now)
-        self.rate_window.append(now)
-        self.current_rssi = pkt_rssi
-        self.total_target_pkts += 1
-
-        if dst and dst != "ff:ff:ff:ff:ff:ff" and dst not in self.destinations:
-            ssid = self.known_networks.get(dst)
-            self.destinations[dst] = ssid
-            print(f"\n{YELLOW}[TARGET UPDATE]{RESET} ESP32 targeting {BOLD}{dst}{RESET} ('{ssid or 'Waiting...'}')")
-            self._log_csv(src, dst, pkt_rssi, 0, 0, f"TARGET_UPDATE:{dst}")
-
-        is_trigger, current_rate = self.check_trigger_behavior(now)
-        alert_type = ""
-        if is_trigger:
-            alert_type = "REACTIVE_TRIGGER"
-            self.total_alerts += 1
-            print(f"\n{RED}{BOLD}🚨 BEHAVIOR TRIGGER DETECTED! 🚨{RESET} (Rate: {current_rate:.1f} pkt/s | {self.current_rssi} dBm)")
-
-        # Log every target packet to the session CSV
-        self._log_csv(src, dst, pkt_rssi, self.baseline_rate, current_rate, alert_type)
-
-        if len(self.rate_window) % 15 == 0:
-            print(f"  Target Status: {current_rate:.1f} pkts/sec | Signal: {self.current_rssi} dBm", end="\r")
+        # Only redraw the dashboard 2 times a second to save CPU and stop flickering
+        if now - self.last_draw > 0.5:
+            self.draw_dashboard()
+            self.last_draw = now
 
 def main():
-    parser = argparse.ArgumentParser(description="ESP32 Fox Hunter")
+    parser = argparse.ArgumentParser(description="ESP32 Fox Hunter Dashboard")
     parser.add_argument("-i", "--iface", required=True, help="Monitor mode interface")
-    parser.add_argument("-t", "--target", required=True, help="MAC address of the rogue ESP32")
-    parser.add_argument("--jam", action="store_true", help="Enable active Deauth countermeasures")
-    parser.add_argument("--rssi", type=int, default=-40, help="Alert if ANY device is stronger than this (default: -40)")
-    parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore for proximity alarms (can be used multiple times)")
-    parser.add_argument("--no-save", action="store_true", help="Disable automatic CSV session logging")
+    parser.add_argument("-t", "--target", default="00:00:00:00:00:00", help="MAC address to highlight")
+    parser.add_argument("--rssi", type=int, default=-40, help="Alert if stronger than this (default: -40)")
+    parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore for alarms")
     args = parser.parse_args()
 
-    hunter = ESPHunter(args.iface, args.target, args.jam, args.rssi, args.exclude, save_csv=not args.no_save)
+    hunter = ESPHunter(args.iface, args.target, args.rssi, args.exclude)
 
     try:
         sniff(iface=args.iface, prn=hunter.process_packet, store=False, monitor=True)
     except KeyboardInterrupt:
-        hunter.close()
         print(f"\n{GREEN}Hunt terminated.{RESET}")
 
 if __name__ == "__main__":
