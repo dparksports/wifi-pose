@@ -35,9 +35,8 @@ class ESPHunter:
         self.recent_alerts = deque(maxlen=5) 
         self.alert_history = {} 
         
-        # --- NEW: Target Activity Tracking ---
-        self.target_destinations = set() 
-        self.recent_target_events = deque(maxlen=4) 
+        # --- UPDATED: Target Activity Tracking ---
+        self.target_destinations = {} 
         
         self.last_draw = 0.0
         self.recently_alerted_prox = {}
@@ -119,12 +118,26 @@ class ESPHunter:
 
             output.append(f"{bssid_str:<18} {station_str:<18} {pwr_str:<5} {data['frames']:<8} {probes}\033[K")
 
-        # --- NEW: Target Events Dock ---
-        if self.recent_target_events:
+        # --- UPDATED: Live Target Events Dock ---
+        if self.target_destinations:
             output.append("\n" + "=" * 85 + "\033[K")
             output.append(f"{YELLOW}{BOLD}🎯 RECENT TARGET ACTIVITY 🎯{RESET}\033[K")
-            for event in self.recent_target_events:
-                output.append(event + "\033[K")
+            
+            # Sort target destinations by how recently they were attacked, grab the top 4
+            active_targets = sorted(self.target_destinations.items(), key=lambda x: x[1]['last_seen'], reverse=True)[:4]
+            
+            for dst_mac, t_data in active_targets:
+                last_sec_ago = int(now - t_data['last_seen'])
+                history = t_data['history']
+                
+                # Calculate Live Stats
+                avg_str = "N/A"
+                if len(history) > 1:
+                    intervals = [history[i] - history[i-1] for i in range(1, len(history))]
+                    avg_interval = int(sum(intervals) / len(intervals))
+                    avg_str = f"{avg_interval}s"
+
+                output.append(f"{YELLOW}[TARGET UPDATE]{RESET} ESP32 targeting {BOLD}{dst_mac}{RESET} ('{t_data['ssid']}') | {CYAN}Last: {last_sec_ago}s ago | Avg Int: {avg_str}{RESET}\033[K")
 
         # Live Alarm Dock
         if self.recent_alerts:
@@ -193,14 +206,27 @@ class ESPHunter:
         elif dst in self.known_networks:
              self.devices[src]["probes"].add(self.known_networks[dst])
 
-        # --- NEW: Target Destination Tracking Logic ---
+        # --- UPDATED: Target Destination Tracking Logic ---
         if src == self.target_mac and dst and dst != "ff:ff:ff:ff:ff:ff":
+            ssid = self.known_networks.get(dst, "Waiting...")
+            
             if dst not in self.target_destinations:
-                self.target_destinations.add(dst)
-                ssid = self.known_networks.get(dst, "Waiting...")
-                time_str = time.strftime('%H:%M:%S')
-                event_msg = f"{YELLOW}[TARGET UPDATE]{RESET} {time_str} | ESP32 targeting {BOLD}{dst}{RESET} ('{ssid}')"
-                self.recent_target_events.appendleft(event_msg)
+                # Initialize a new destination with a maxlen of 50 to prevent memory bloat
+                self.target_destinations[dst] = {
+                    'ssid': ssid,
+                    'last_seen': now,
+                    'history': deque([now], maxlen=50) 
+                }
+            else:
+                self.target_destinations[dst]['last_seen'] = now
+                
+                # Update SSID dynamically if we find it
+                if self.target_destinations[dst]['ssid'] == "Waiting...":
+                    self.target_destinations[dst]['ssid'] = ssid
+                
+                # Throttle history appends to 2 seconds to calculate meaningful burst intervals
+                if now - self.target_destinations[dst]['history'][-1] > 2.0:
+                    self.target_destinations[dst]['history'].append(now)
 
         # Alarm Logic
         if pkt_rssi >= self.rssi_trap and src not in self.excluded_macs:

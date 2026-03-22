@@ -1,0 +1,90 @@
+📡 ESP-HUNTER DASHBOARD 📡 | Interface: wlx00c0ca846942 | Target: 26:4c:ab:4e:fb:25 | Filter: > -50 dBm | Timeout: 15s
+Exclusions: 34:3e:a4:46:f5:b0, e4:38:83:53:57:81, ea:38:83:53:57:82, 3c:84:6a:66:94:49, e4:38:83:53:57:82
+-------------------------------------------------------------------------------------
+BSSID              STATION            PWR   FRAMES   PROBES/NOTES
+-------------------------------------------------------------------------------------
+26:4c:ab:4e:fb:25  26:4c:ab:4e:fb:25 -68   32088    Tineco_0184 [SPOOFED]
+26:4c:ab:4e:fb:25  26:4c:ab:4e:fb:25 -68   32085    Tineco_0184 [SPOOFED]
+=====================================================================================
+🎯 RECENT TARGET ACTIVITY 🎯
+[TARGET UPDATE] ESP32 targeting 56:59:86:c9:7b:bf ('Waiting...') | Last: 80s ago | Avg Int: N/A
+[TARGET UPDATE] ESP32 targeting 34:3e:a4:46:f5:b0 ('Waiting...') | Last: 109s ago | Avg Int: 368s
+[TARGET UPDATE] ESP32 targeting 42:37:86:21:4d:f2 ('Waiting...') | Last: 128s ago | Avg Int: 135s
+[TARGET UPDATE] ESP32 targeting 3c:84:6a:66:94:49 ('Waiting...') | Last: 130s ago | Avg Int: 123s
+[TARGET UPDATE] ESP32 targeting 3c:84:6a:66:94:49 ('Waiting...') | Last: 128s ago | Avg Int: 123s
+=====================================================================================
+🚨 RECENT PROXIMITY ALARMS (Stronger than -40 dBm) 🚨
+🔥 05:40:21 | -40 dBm | MAC: ba:ec:e5:c1:18:68 [SPOOFED] | Net: 🐶 | Last: 53s ago | Avg Int: 300s
+🔥 05:38:35 | -39 dBm | MAC: ba:ec:e5:c1:18:68 [SPOOFED] | Net: 🐶 | Last: 160s ago | Avg Int: 300s
+🔥 05:34:01 | -33 dBm | MAC: ae:7a:c5:1c:05:49 [SPOOFED] | Net: Unknown | Last: 434s ago | Avg Int: N/A
+🔥 05:32:34 | -39 dBm | MAC: ba:ec:e5:c1:18:68 [SPOOFED] | Net: 🐶 | Last: 521s ago | Avg Int: 300s
+🔥 05:32:11 | -32 dBm | MAC: a6:e2:7e:89:c0:10 [SPOOFED] | Net: Unknown | Last: 543s ago | Avg Int: N/A
+
+
+
+
+------------------------------------------------------------------------------------
+b4:fb:e4:da:c2:80  e6:ed:f6:b2:8d:dd  -37   317      🐶 [SPOOFED]
+26:4c:ab:4e:fb:25  26:4c:ab:4e:fb:25 -66   24017    Tineco_0184 [SPOOFED]
+26:4c:ab:4e:fb:25  26:4c:ab:4e:fb:25 -68   24016    Tineco_0184 [SPOOFED]
+=====================================================================================
+🎯 RECENT TARGET ACTIVITY 🎯
+[TARGET UPDATE] ESP32 targeting 3c:84:6a:66:94:49 ('Waiting...') | Last: 44s ago | Avg Int: 193s
+[TARGET UPDATE] ESP32 targeting 42:37:86:21:4d:f2 ('Waiting...') | Last: 138s ago | Avg Int: 135s
+[TARGET UPDATE] ESP32 targeting e2:d6:bf:87:93:02 ('Waiting...') | Last: 202s ago | Avg Int: N/A
+[TARGET UPDATE] ESP32 targeting 34:3e:a4:46:f5:b0 ('Waiting...') | Last: 411s ago | Avg Int: 433s
+[TARGET UPDATE] ESP32 targeting 34:3e:a4:46:f5:b0 ('Waiting...') | Last: 406s ago | Avg Int: 433s
+=====================================================================================
+🚨 RECENT PROXIMITY ALARMS (Stronger than -40 dBm) 🚨
+🔥 00:34:45 | -37 dBm | MAC: e6:ed:f6:b2:8d:dd [SPOOFED] | Net: 🐶 | Last: 9s ago | Avg Int: 98s
+🔥 00:33:25 | -36 dBm | MAC: e6:ed:f6:b2:8d:dd [SPOOFED] | Net: 🐶 | Last: 89s ago | Avg Int: 98s
+🔥 00:32:48 | -40 dBm | MAC: ba:ec:e5:c1:18:68 [SPOOFED] | Net: 🐶 | Last: 125s ago | Avg Int: 411s
+🔥 00:32:09 | -30 dBm | MAC: be:85:82:57:25:8c [SPOOFED] | Net: Unknown | Last: 164s ago | Avg Int: N/A
+🔥 00:32:09 | -36 dBm | MAC: 6a:27:5c:aa:d1:e3 [SPOOFED] | Net: Unknown | Last: 164s ago | Avg Int: N/A
+
+
+
+
+📡 ESP-HUNTER DASHBOARD 📡 | Interface: wlx00c0ca846942 | Target: 26:4c:ab:4e:fb:25 | Filter: > -50 dBm | Timeout: 15s
+Exclusions: 34:3e:a4:46:f5:b0, e4:38:83:53:57:81, ea:38:83:53:57:82, 3c:84:6a:66:94:49, e4:38:83:53:57:82
+-------------------------------------------------------------------------------------
+BSSID              STATION            PWR   FRAMES   PROBES/NOTES
+-------------------------------------------------------------------------------------
+26:4c:ab:4e:fb:25  26:4c:ab:4e:fb:25 -69   4732     Tineco_0184 [SPOOFED]
+26:4c:ab:4e:fb:25  26:4c:ab:4e:fb:25 -63   4677     Tineco_0184 [SPOOFED]
+=====================================================================================
+🎯 RECENT TARGET ACTIVITY 🎯
+[TARGET UPDATE] ESP32 targeting 70:c9:32:8d:5f:1f ('Waiting...') | Last: 19s ago | Avg Int: 1597s
+[TARGET UPDATE] ESP32 targeting 3c:84:6a:66:94:49 ('Waiting...') | Last: 22s ago | Avg Int: 110s
+[TARGET UPDATE] ESP32 targeting 42:37:86:21:4d:f2 ('Waiting...') | Last: 86s ago | Avg Int: 105s
+[TARGET UPDATE] ESP32 targeting 34:3e:a4:46:f5:b0 ('Waiting...') | Last: 142s ago | Avg Int: 333s
+[TARGET UPDATE] ESP32 targeting 66:1f:92:a3:52:65 ('Waiting...') | Last: 242s ago | Avg Int: N/A
+=====================================================================================
+🚨 RECENT PROXIMITY ALARMS (Stronger than -40 dBm) 🚨
+🔥 13:08:33 | -38 dBm | MAC: a6:83:01:67:40:ef [SPOOFED] | Net: Unknown | Last: 412s ago | Avg Int: 2771s
+🔥 13:02:11 | -32 dBm | MAC: 96:9e:4a:fd:63:c1 [SPOOFED] | Net: Unknown | Last: 794s ago | Avg Int: N/A
+🔥 13:02:11 | -37 dBm | MAC: b6:85:39:1a:f9:bf [SPOOFED] | Net: Unknown | Last: 795s ago | Avg Int: N/A
+🔥 13:02:02 | -28 dBm | MAC: 2a:25:04:85:a0:da [SPOOFED] | Net: Unknown | Last: 804s ago | Avg Int: N/A
+🔥 13:01:56 | -36 dBm | MAC: e6:99:19:07:04:51 [SPOOFED] | Net: Unknown | Last: 810s ago | Avg Int: N/A
+
+
+
+
+
+
+ 00:25:00:FF:94:73  1E:60:7D:3D:56:1E  -35    0 -12      0      342                                   
+ 10:2B:AA:5B:45:E6  96:F2:97:16:2A:67  -68    1e- 1e    64      363         ATTmyTaEeH                
+ 10:2B:AA:5B:45:E6  D2:D5:BA:1C:3E:73  -67    1e- 1e     0      479         life path main,lifepath ma
+ 74:83:C2:B7:7C:19  38:42:0B:4D:47:4E  -65    0 - 1e     0      866                                   
+ 24:4B:FE:E7:94:51  86:E4:5B:E1:F4:BC   -1    1e- 0      0      466                                   
+ (not associated)   D2:A6:E9:88:46:90  -23    0 - 1      0        1                                   
+ (not associated)   62:93:FD:DC:F3:15  -68    0 - 1      0        1                                   
+ (not associated)   5E:97:A1:42:C3:8B  -24    0 - 5      0       18                                   
+ (not associated)   94:A6:7E:39:2F:B2  -67    0 - 1      0      463         ATT2I833Z8                
+ (not associated)   42:37:86:21:4D:F2  -61    0 - 1      0     7804         ATT2I833Z8                
+ (not associated)   34:3E:A4:46:F5:B0  -70    0 - 1      0    10321         winternet-iot             
+ (not associated)   70:C9:32:8D:5F:1F  -63    0 - 1      0    10928         🦈                      
+ (not associated)   3C:84:6A:66:94:49  -38    0 - 1      0    27649         winternet-iot             
+ 74:37:5F:26:BA:27  80:4A:F2:49:B2:B4  -55    0 - 1e     0     1272         Vcasita23                 
+ 74:37:5F:26:BA:27  E6:C3:2A:9F:62:CD  -62    0 - 1e     0     2103                                   
+ E4:C3:2A:9F:62:CD  A8:48:FA:5B:46:08  -55    1e- 6      0      414 

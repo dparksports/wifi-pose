@@ -4,8 +4,10 @@ __pycache__/
 *.pyo
 .venv/
 
-# Logs
+# Logs & runtime data
 seen_macs.log
+*.csv
+*.jsonl
 
 # OS
 .DS_Store
