@@ -7,9 +7,13 @@ track MAC spoofing, and measure physical proximity via RF signal strength.
 """
 
 import argparse
+import subprocess
+import threading
 import time
 from collections import deque
 from scapy.all import sniff, Dot11, Dot11Elt, RadioTap
+
+CHANNELS_24GHZ = list(range(1, 14))
 
 RED = "\033[91m"
 GREEN = "\033[92m"
@@ -19,8 +23,37 @@ MAGENTA = "\033[95m"
 BOLD = "\033[1m"
 RESET = "\033[0m"
 
+class ChannelHopper(threading.Thread):
+    """Background thread that hops Wi-Fi channels."""
+    def __init__(self, interface: str, channels: list, interval: float):
+        super().__init__(daemon=True)
+        self.interface = interface
+        self.channels = channels
+        self.interval = interval
+        self.current_channel = channels[0]
+        self._stop_event = threading.Event()
+
+    def run(self):
+        idx = 0
+        while not self._stop_event.is_set():
+            ch = self.channels[idx % len(self.channels)]
+            try:
+                subprocess.run(
+                    ["iw", "dev", self.interface, "set", "channel", str(ch)],
+                    capture_output=True, timeout=2
+                )
+                self.current_channel = ch
+            except Exception:
+                pass
+            idx += 1
+            self._stop_event.wait(self.interval)
+
+    def stop(self):
+        self._stop_event.set()
+
+
 class ESPHunter:
-    def __init__(self, interface: str, target_mac: str, rssi_trap: int, min_rssi: int, timeout: int, exclude_macs: list):
+    def __init__(self, interface: str, target_mac: str, rssi_trap: int, min_rssi: int, timeout: int, exclude_macs: list, hopper: ChannelHopper = None):
         self.interface = interface
         self.target_mac = target_mac.lower()
         self.rssi_trap = rssi_trap
@@ -38,6 +71,7 @@ class ESPHunter:
         # --- UPDATED: Target Activity Tracking ---
         self.target_destinations = {} 
         
+        self.hopper = hopper
         self.last_draw = 0.0
         self.recently_alerted_prox = {}
 
@@ -77,8 +111,9 @@ class ESPHunter:
         
         output.append("\033[H") 
         
+        ch_text = f"Ch: {self.hopper.current_channel}" if self.hopper else "Ch: fixed"
         filter_text = f" | Filter: > {self.min_rssi} dBm | Timeout: {self.timeout}s" 
-        output.append(f"{BOLD}{CYAN}📡 ESP-HUNTER DASHBOARD 📡{RESET} | Interface: {self.interface} | Target: {self.target_mac}{filter_text}\033[K")
+        output.append(f"{BOLD}{CYAN}📡 ESP-HUNTER DASHBOARD 📡{RESET} | {self.interface} | {ch_text} | Target: {self.target_mac}{filter_text}\033[K")
         output.append(f"Exclusions: {', '.join(self.excluded_macs) if self.excluded_macs else 'None'}\033[K")
         output.append("-" * 85 + "\033[K")
         output.append(f"{'BSSID':<18} {'STATION':<18} {'PWR':<5} {'FRAMES':<8} {'PROBES/NOTES'}\033[K")
@@ -263,13 +298,27 @@ def main():
     parser.add_argument("--min-rssi", type=int, default=-100, help="Hide devices weaker than this (e.g., -50)")
     parser.add_argument("--timeout", type=int, default=15, help="Seconds before a silent device is hidden (default: 15)")
     parser.add_argument("-e", "--exclude", action="append", default=[], help="MAC address to ignore completely")
+    parser.add_argument("-c", "--channel", type=int, default=0, help="Lock to a single channel (0 = hop all, default: 0)")
+    parser.add_argument("--hop-interval", type=float, default=0.5, help="Seconds between channel hops (default: 0.5)")
     args = parser.parse_args()
 
-    hunter = ESPHunter(args.iface, args.target, args.rssi, args.min_rssi, args.timeout, args.exclude)
+    hopper = None
+    if args.channel == 0:
+        hopper = ChannelHopper(args.iface, CHANNELS_24GHZ, args.hop_interval)
+        hopper.start()
+        print(f"{CYAN}Channel hopping enabled (interval: {args.hop_interval}s){RESET}")
+    else:
+        # Lock to a single channel
+        subprocess.run(["iw", "dev", args.iface, "set", "channel", str(args.channel)], capture_output=True)
+        print(f"{CYAN}Locked to channel {args.channel}{RESET}")
+
+    hunter = ESPHunter(args.iface, args.target, args.rssi, args.min_rssi, args.timeout, args.exclude, hopper)
 
     try:
         sniff(iface=args.iface, prn=hunter.process_packet, store=False, monitor=True)
     except KeyboardInterrupt:
+        if hopper:
+            hopper.stop()
         print(f"\n\n{GREEN}Hunt terminated.{RESET}")
 
 if __name__ == "__main__":
